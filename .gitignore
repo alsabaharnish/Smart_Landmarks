@@ -1,0 +1,6 @@
+# macOS finder metadata — never part of the submission.
+.DS_Store
+
+# The exam asks for the codebase without build output. app/.gitignore already
+# excludes app/build; this covers anything Flutter or Gradle drops at the root.
+/build/
