@@ -5,15 +5,17 @@ import 'data/repository/landmark_repository.dart';
 import 'ui/home_shell.dart';
 import 'workers/sync_worker.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Registers the background isolate entry point and the 15-minute safety-net
-  // task. Done before runApp so a visit created on the first screen already has
-  // somewhere to be scheduled.
-  await SyncScheduler.initialize();
-
+  // Deliberately not awaited before runApp. Registering work with WorkManager
+  // crosses a platform channel into Play Services, which on a busy device can
+  // take many seconds — and anything awaited here holds back the first frame,
+  // leaving the user on a blank launch screen. SyncScheduler registers itself
+  // lazily on first use instead, so the UI paints immediately either way.
   runApp(const SmartLandmarksApp());
+
+  SyncScheduler.ensureInitialized();
 }
 
 class SmartLandmarksApp extends StatelessWidget {

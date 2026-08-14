@@ -150,13 +150,27 @@ class LandmarkRepository extends ChangeNotifier {
   /// in the worker where the assignment requires them.
   void _startWatching() {
     _watch?.cancel();
+    var ticks = 0;
     _watch = Timer.periodic(const Duration(seconds: 2), (t) async {
+      ticks++;
       await reloadFromCache();
+
       if (unsettledCount == 0) {
         t.cancel();
         _watch = null;
         // Scores move once visits land, so pick up the server's new numbers.
         await refresh();
+        return;
+      }
+
+      // Give up watching after two minutes. A visit that is still unsettled by
+      // then is waiting on connectivity or a long backoff, and re-reading the
+      // database every two seconds for the rest of the session would rebuild
+      // the whole tree — map markers included — for no benefit. The worker
+      // keeps going regardless, and onResumed() picks the watch back up.
+      if (ticks >= 60) {
+        t.cancel();
+        _watch = null;
       }
     });
   }

@@ -33,34 +33,61 @@ class SyncScheduler {
     networkType: NetworkType.connected,
   );
 
-  static Future<void> initialize() async {
-    await Workmanager().initialize(callbackDispatcher);
-    await Workmanager().registerPeriodicTask(
-      _periodicName,
-      _periodicTask,
-      frequency: const Duration(minutes: 15),
-      constraints: _networkRequired,
-      existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
-      backoffPolicy: BackoffPolicy.exponential,
-      backoffPolicyDelay: const Duration(seconds: 30),
-    );
+  /// Memoised so registration happens exactly once, whoever gets there first.
+  static Future<void>? _ready;
+
+  /// Registers the callback entry point and the safety-net periodic task.
+  ///
+  /// Never throws and never blocks a caller indefinitely: if Play Services is
+  /// slow or unavailable, background sync degrades but the app keeps working,
+  /// which is a much better outcome than a UI stuck waiting on it.
+  static Future<void> ensureInitialized() => _ready ??= _initialize();
+
+  static Future<void> _initialize() async {
+    try {
+      await Workmanager().initialize(callbackDispatcher);
+      await Workmanager().registerPeriodicTask(
+        _periodicName,
+        _periodicTask,
+        frequency: const Duration(minutes: 15),
+        constraints: _networkRequired,
+        existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
+        backoffPolicy: BackoffPolicy.exponential,
+        backoffPolicyDelay: const Duration(seconds: 30),
+      );
+    } catch (e) {
+      debugPrint('[sync] WorkManager registration failed: $e');
+      // Clear the memo so a later call can retry rather than being stuck with
+      // a permanently failed future.
+      _ready = null;
+    }
   }
 
   /// Asks for a sync pass in [delay]. `replace` is deliberate: there is only
   /// ever one outstanding sync, so a burst of visits collapses into a single
   /// piece of scheduled work rather than a pile-up.
+  ///
+  /// Failures are swallowed on purpose. Callers use this to say "some work is
+  /// pending"; if scheduling fails, the visit is already durable in SQLite and
+  /// the periodic task will find it later. Letting this throw would fail a
+  /// visit that had in fact been recorded successfully.
   static Future<void> requestSync({
     Duration delay = const Duration(seconds: 5),
   }) async {
-    await Workmanager().registerOneOffTask(
-      _oneOffName,
-      _oneOffTask,
-      initialDelay: delay,
-      constraints: _networkRequired,
-      existingWorkPolicy: ExistingWorkPolicy.replace,
-      backoffPolicy: BackoffPolicy.exponential,
-      backoffPolicyDelay: const Duration(seconds: 15),
-    );
+    try {
+      await ensureInitialized();
+      await Workmanager().registerOneOffTask(
+        _oneOffName,
+        _oneOffTask,
+        initialDelay: delay,
+        constraints: _networkRequired,
+        existingWorkPolicy: ExistingWorkPolicy.replace,
+        backoffPolicy: BackoffPolicy.exponential,
+        backoffPolicyDelay: const Duration(seconds: 15),
+      );
+    } catch (e) {
+      debugPrint('[sync] could not schedule sync: $e');
+    }
   }
 }
 
