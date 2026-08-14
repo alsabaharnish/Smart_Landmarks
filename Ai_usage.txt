@@ -1,0 +1,129 @@
+================================================================================
+AI USAGE DECLARATION
+CSE 489 Lab Exam — Smart Geo-Tagged Landmarks
+Student key: 23101437
+================================================================================
+
+TOOL USED
+    Claude (Anthropic), via Claude Code in the terminal.
+
+SUMMARY
+    AI was used as an implementation assistant across the whole project: I
+    specified the behaviour and the architecture, and the assistant wrote code
+    against that specification, ran it, and reported what it found. I directed
+    the work, made the design decisions described below, and verified the
+    result against the live API and on an Android emulator.
+
+
+--------------------------------------------------------------------------------
+1. WHAT THE AI WAS ASKED TO DO
+--------------------------------------------------------------------------------
+
+Specification and exploration
+    Read the assignment brief and the OpenAPI reference, and probe the live API
+    with curl before any app code was written. This is the step that mattered
+    most, because several of the API's real behaviours are not obvious from the
+    documentation (see section 3).
+
+Implementation
+    Write the Dart code for: the six-endpoint API client, the SQLite schema and
+    DAO, the repository, the background sync engine, the WorkManager wiring, and
+    the four UI screens.
+
+Verification
+    Run flutter analyze and the unit test suite, build the APK, install it on an
+    Android emulator, and exercise the app end to end against the live backend.
+
+Documentation
+    Draft README.txt and this file from the actual state of the code.
+
+
+--------------------------------------------------------------------------------
+2. WHAT I DECIDED, NOT THE AI
+--------------------------------------------------------------------------------
+
+    - Flutter rather than native Kotlin, and therefore the mapping of the
+      assignment's named Android components onto their Flutter equivalents
+      (workmanager over androidx.work, sqflite over Room, http over Retrofit).
+
+    - OpenStreetMap over Google Maps, so the project builds from a clean clone
+      with no billing-enabled API key.
+
+    - The single-source-of-truth structure: SQLite is authoritative, the network
+      only writes into it, the UI only reads from it.
+
+    - That the offline outbox and the async job poller should be one mechanism
+      over one table, rather than two subsystems.
+
+    - The scope boundary that landmark creation is not queued offline, and that
+      the UI should say so plainly instead of pretending the upload will happen.
+
+
+--------------------------------------------------------------------------------
+3. WHERE THE AI ADDED REAL VALUE
+--------------------------------------------------------------------------------
+
+Probing the live API before writing code.
+    Running every endpoint with curl first surfaced four things that would each
+    have become a bug:
+
+      - Scores are large NEGATIVE numbers (about -89,000 to -1,550,000), not the
+        small positives the sample response in the spec suggests. Marker
+        colouring had to be designed around that from the start.
+      - create_landmark returns its id as a string: {"id":"40"}.
+      - image is sometimes "" rather than null.
+      - get_job_status stays "pending" briefly and then resolves, exactly as
+        documented — confirmed by watching a real job go from pending to
+        {"status":"done","distance":8109.71}.
+
+    Test landmarks created during this probing were soft-deleted afterwards to
+    avoid polluting the shared dataset.
+
+Catching that rank-based colouring was necessary.
+    My first instinct was fixed score bands. Against the real numbers that
+    paints every marker identically. The AI proposed ranking scores instead of
+    thresholding them, which is what the code does now.
+
+Test design.
+    The sync engine's state machine is the part most likely to break and the
+    hardest to exercise by hand, since it involves an emulator, a network and a
+    multi-second delay. Structuring SyncEngine to depend on nothing from Flutter
+    made it testable with a fake API, and the resulting tests cover the offline
+    path and the terminal-error path that would otherwise never have been tried.
+
+
+--------------------------------------------------------------------------------
+4. WHERE I OVERRODE OR CORRECTED THE AI
+--------------------------------------------------------------------------------
+
+    - The first version of the scheduler only registered a 15-minute periodic
+      WorkManager task. That is useless for a job that resolves in seconds. I
+      required the chained self-re-arming one-off design, keeping the periodic
+      task only as a safety net.
+
+    - An early draft polled get_job_status from the UI layer with a Timer. The
+      assignment explicitly rules that out, so all network polling moved into
+      the worker; the UI now re-reads only its own local cache.
+
+    - Restore was initially unreachable, because a soft-deleted landmark
+      disappears from get_landmarks and the app had no way to name it again. I
+      asked for the deleted_landmarks table so Restore is an actual feature
+      rather than an endpoint with no route to it.
+
+
+--------------------------------------------------------------------------------
+5. VERIFICATION PERFORMED
+--------------------------------------------------------------------------------
+
+    - flutter analyze: clean, no issues.
+    - flutter test: 19 tests passing (6 model parsing, 13 sync engine).
+    - All six API endpoints exercised against the live backend with curl,
+      including the 403 invalid-key and 404 job-not-found error paths.
+    - A real visit round trip observed end to end: visit_landmark returned
+      job_id 172 as pending, and get_job_status resolved to
+      {"status":"done","distance":8109.7160551633}.
+    - Release APK built and installed on an Android emulator (API 36); the app
+      fetched and displayed live landmarks from the API.
+
+Nothing in this project was copied from another student or from a published
+solution to this assignment.
