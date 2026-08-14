@@ -35,13 +35,25 @@ names an Android SDK component, the project uses the direct equivalent:
                               assignment and needs no billing-enabled key, so
                               the project builds from a clean clone.
 
-Build and run:
+Repository layout follows the required structure:
 
+    project-root/
+    ├── app/            the entire Flutter application (lib/, android/,
+    │                   pubspec.yaml, test/ ...). In a native Android project
+    │                   `app/` is the Gradle module; here it holds the whole
+    │                   Flutter project, which is the equivalent "application
+    │                   codebase". Build output is git-ignored.
+    ├── README.txt
+    └── Ai_usage.txt
+
+Build and run — note the `cd app` first:
+
+    cd app
     flutter pub get
     flutter run                       # on a connected device or emulator
-    flutter build apk --release       # build/app/outputs/flutter-apk/
+    flutter build apk --release       # app/build/app/outputs/flutter-apk/
 
-The API key lives in exactly one place: lib/core/config.dart.
+The API key lives in exactly one place: app/lib/core/config.dart.
 
 
 --------------------------------------------------------------------------------
@@ -202,7 +214,7 @@ What is not queued
 Repository pattern with a single source of truth, which is the structure the
 assignment's closing tip recommends.
 
-    lib/
+    app/lib/
       core/
         config.dart              API key, base URL, map centre, backoff schedule
         location_service.dart    GPS with permission handling and a last-known
@@ -259,11 +271,33 @@ Background work (requirement 10)
   it.
 
 Testing
-  test/models_test.dart covers the JSON parsing, which is the layer most likely
-  to break silently against live data.
-  test/sync_engine_test.dart drives the queued -> pending -> done path, the
+  app/test/models_test.dart covers the JSON parsing, which is the layer most
+  likely to break silently against live data.
+  app/test/sync_engine_test.dart drives the queued -> pending -> done path, the
   offline path, and the terminal-error path against a fake API, with no
   emulator or network needed.
+
+  19 tests, all passing (`cd app && flutter test`). `flutter analyze` is clean.
+
+Verified on device
+  The following were exercised on an Android emulator (Pixel 9 Pro XL, API 36)
+  running the release APK, against the live backend:
+
+    - Map centred on Bangladesh with score-coloured markers and a legend.
+    - A visit to Cox's Bazar Sea Beach: the app showed "Job #187 processing",
+      then "Distance: 308.22 km". The server independently reported
+      {"job_id":187,"status":"done","distance":308215.61525527} and the
+      landmark's visit_count moved 32 -> 33. A second visit to a nearby
+      landmark returned 971 m, matching the emulator's GPS position.
+    - Offline: with airplane mode on, the cached list and cached images still
+      rendered, and a new visit was held as "Queued — waiting for a
+      connection". On restoring the network the worker logged
+      `remaining=1` then `resolved=1 remaining=0` nine seconds later, and the
+      distance appeared without any user action.
+    - Add landmark: GPS auto-filled 23.780598 / 90.419300 and the created
+      landmark appeared server-side with those exact coordinates.
+    - Soft delete removed it from the API listing (26 -> 25 active) and Restore
+      brought it back (25 -> 26).
 
 
 --------------------------------------------------------------------------------

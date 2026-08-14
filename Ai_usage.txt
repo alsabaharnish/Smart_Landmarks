@@ -110,6 +110,25 @@ Test design.
       asked for the deleted_landmarks table so Restore is an actual feature
       rather than an endpoint with no route to it.
 
+    - Testing on a real emulator caught two defects that neither the analyzer
+      nor the unit tests could have. Both were about blocking, and both are
+      worth recording because they are the kind of bug that only appears on a
+      slow device:
+
+        1. main() awaited WorkManager registration before runApp(). That call
+           crosses into Play Services, and on a loaded emulator it left the app
+           on a blank launch screen for about 90 seconds. Registration is now
+           lazy and never blocks the first frame.
+
+        2. LocationService put a time limit on the GPS read but not on the
+           permission and service-enabled checks around it. Those are also
+           platform-channel calls and they can stall without ever returning,
+           which pinned the visit button at "Getting your location..." with no
+           way back. The whole sequence now has a hard deadline.
+
+      Neither would have been found by reading the code or by running the test
+      suite, which is the argument for actually running the thing.
+
 
 --------------------------------------------------------------------------------
 5. VERIFICATION PERFORMED
@@ -122,8 +141,15 @@ Test design.
     - A real visit round trip observed end to end: visit_landmark returned
       job_id 172 as pending, and get_job_status resolved to
       {"status":"done","distance":8109.7160551633}.
-    - Release APK built and installed on an Android emulator (API 36); the app
-      fetched and displayed live landmarks from the API.
+    - Release APK built and run on an Android emulator (Pixel 9 Pro XL, API 36)
+      against the live backend. Every one of the ten functional requirements was
+      exercised by hand, including the offline path (airplane mode on, visit
+      queued, network restored, queue drained automatically) and soft
+      delete/restore. The observed results are listed at the end of README.txt
+      and were cross-checked against the server with curl in each case.
+
+    - Landmarks created while testing were soft-deleted afterwards so the shared
+      dataset was left as it was found.
 
 Nothing in this project was copied from another student or from a published
 solution to this assignment.
