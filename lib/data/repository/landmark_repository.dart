@@ -187,17 +187,23 @@ class LandmarkRepository extends ChangeNotifier {
 
   /// Soft delete. Hidden locally straight away so the list reacts instantly,
   /// then reconciled against the server (requirement 7).
-  Future<void> deleteLandmark(int id) async {
-    await _api.deleteLandmark(id);
-    await _db.markLandmarkInactive(id);
+  Future<void> deleteLandmark(Landmark landmark) async {
+    await _api.deleteLandmark(landmark.id);
+    await _db.markLandmarkInactive(landmark.id, landmark.title);
     await reloadFromCache();
     await refresh();
   }
 
   Future<void> restoreLandmark(int id) async {
     await _api.restoreLandmark(id);
+    await _db.clearDeletedRecord(id);
     await refresh();
   }
+
+  /// What this device has soft-deleted, so the Restore action has something to
+  /// act on — the API stops listing these entirely.
+  Future<List<({int id, String title, DateTime deletedAt})>> deletedLandmarks() =>
+      _db.getDeletedLandmarks();
 
   /// Current GPS position, for pre-filling the add form.
   Future<({double lat, double lon})> currentPosition() async {

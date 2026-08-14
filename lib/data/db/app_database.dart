@@ -72,6 +72,17 @@ class AppDatabase {
           'CREATE INDEX idx_visits_status ON visits(status, created_at)',
         );
 
+        // A soft-deleted landmark vanishes from get_landmarks, so without a
+        // local record of what we deleted there is no way to offer Restore —
+        // the id would be gone from every list the app can see.
+        await db.execute('''
+          CREATE TABLE deleted_landmarks (
+            id         INTEGER PRIMARY KEY,
+            title      TEXT    NOT NULL,
+            deleted_at INTEGER NOT NULL
+          )
+        ''');
+
         // Small key/value table for things like "when did we last sync".
         await db.execute(
           'CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
@@ -127,14 +138,45 @@ class AppDatabase {
 
   /// Local-only hide, so a soft delete feels instant without waiting for a
   /// full refetch. The next successful refresh is authoritative either way.
-  Future<void> markLandmarkInactive(int id) async {
+  /// The title is kept in [deleted_landmarks] so Restore has something to name.
+  Future<void> markLandmarkInactive(int id, String title) async {
     final db = await database;
-    await db.update(
-      'landmarks',
-      {'is_active': 0},
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    await db.transaction((txn) async {
+      await txn.update(
+        'landmarks',
+        {'is_active': 0},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      await txn.insert('deleted_landmarks', {
+        'id': id,
+        'title': title,
+        'deleted_at': DateTime.now().millisecondsSinceEpoch,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  /// Landmarks this device soft-deleted, most recent first.
+  Future<List<({int id, String title, DateTime deletedAt})>>
+  getDeletedLandmarks() async {
+    final db = await database;
+    final rows = await db.query('deleted_landmarks', orderBy: 'deleted_at DESC');
+    return rows
+        .map(
+          (r) => (
+            id: asInt(r['id']) ?? 0,
+            title: (r['title'] ?? '').toString(),
+            deletedAt: DateTime.fromMillisecondsSinceEpoch(
+              asInt(r['deleted_at']) ?? 0,
+            ),
+          ),
+        )
+        .toList();
+  }
+
+  Future<void> clearDeletedRecord(int id) async {
+    final db = await database;
+    await db.delete('deleted_landmarks', where: 'id = ?', whereArgs: [id]);
   }
 
   // ------------------------------------------------------------------- visits
