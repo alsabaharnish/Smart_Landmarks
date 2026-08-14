@@ -1,0 +1,244 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../core/location_service.dart';
+import '../../models/landmark.dart';
+import '../../models/visit.dart';
+import '../../workers/sync_engine.dart';
+import '../../workers/sync_worker.dart';
+import '../api/landmark_api.dart';
+import '../db/app_database.dart';
+
+/// Single source of truth for the UI.
+///
+/// The screens never touch [LandmarkApi] directly. They read whatever is in
+/// SQLite and listen for changes; the network only ever *writes into* the
+/// database. That inversion is what makes requirement 8 work — with no
+/// connection the same code path simply reads the last cached rows, and there
+/// is no separate "offline mode" to keep in sync with the online one.
+class LandmarkRepository extends ChangeNotifier {
+  final LandmarkApi _api;
+  final AppDatabase _db;
+  final LocationService _location;
+  final SyncEngine _engine;
+
+  LandmarkRepository({
+    LandmarkApi? api,
+    AppDatabase? db,
+    LocationService? location,
+  }) : _api = api ?? LandmarkApi(),
+       _db = db ?? AppDatabase.instance,
+       _location = location ?? LocationService(),
+       _engine = SyncEngine(api: api, db: db);
+
+  List<Landmark> _landmarks = const [];
+  List<Visit> _visits = const [];
+  bool _loading = true;
+  bool _refreshing = false;
+  bool _online = true;
+  DateTime? _lastSync;
+  String? _lastError;
+
+  StreamSubscription<List<ConnectivityResult>>? _connSub;
+  Timer? _watch;
+
+  List<Landmark> get landmarks => _landmarks;
+  List<Visit> get visits => _visits;
+  bool get isLoading => _loading;
+  bool get isRefreshing => _refreshing;
+  bool get isOnline => _online;
+  DateTime? get lastSync => _lastSync;
+  String? get lastError => _lastError;
+
+  /// Visits that have not settled yet — drives the "syncing" badge.
+  int get unsettledCount => _visits.where((v) => !v.isSettled).length;
+
+  /// Reads the cache first so the UI has content on the very first frame, then
+  /// goes to the network. On a cold start with no connection the user still
+  /// sees data, which is the whole point of requirement 8.
+  Future<void> bootstrap() async {
+    await _loadFromCache();
+    _loading = false;
+    notifyListeners();
+
+    _connSub = Connectivity().onConnectivityChanged.listen(_onConnectivity);
+    _online = await _checkOnline();
+
+    await refresh();
+    // Anything left over from a previous run (queued visits, unresolved jobs)
+    // gets picked back up immediately rather than waiting for the periodic task.
+    if (unsettledCount > 0) await SyncScheduler.requestSync();
+  }
+
+  Future<void> _loadFromCache() async {
+    _landmarks = await _db.getLandmarks();
+    _visits = await _db.getVisits();
+    _lastSync = await _db.lastSync;
+  }
+
+  /// Re-reads local state only. Cheap, no network — this is how the UI notices
+  /// work the background isolate has committed.
+  Future<void> reloadFromCache() async {
+    await _loadFromCache();
+    notifyListeners();
+  }
+
+  /// Pulls a fresh landmark list from the API into the cache.
+  Future<void> refresh() async {
+    if (_refreshing) return;
+    _refreshing = true;
+    _lastError = null;
+    notifyListeners();
+
+    try {
+      final fresh = await _api.getLandmarks();
+      await _db.replaceLandmarks(fresh);
+      _online = true;
+      await _loadFromCache();
+    } on ApiException catch (e) {
+      _lastError = e.message;
+      // Only a transport failure means we are offline; a 403 means the server
+      // answered us perfectly well and did not like the key.
+      if (e.statusCode == 0) _online = false;
+    } finally {
+      _refreshing = false;
+      notifyListeners();
+    }
+  }
+
+  // -------------------------------------------------------------------- visit
+
+  /// Records a visit to [landmark] from the device's current position.
+  ///
+  /// The row is written locally *first* and always: whether the network is up
+  /// decides only how fast it gets sent, never whether the tap was registered.
+  /// The actual send and the job polling both belong to the WorkManager worker
+  /// (requirement 10), so this returns as soon as the row is durable.
+  Future<Visit> visitLandmark(Landmark landmark) async {
+    final pos = await _location.current();
+
+    final localId = await _db.insertVisit(
+      Visit(
+        localId: 0,
+        landmarkId: landmark.id,
+        landmarkTitle: landmark.title,
+        userLat: pos.latitude,
+        userLon: pos.longitude,
+        createdAt: DateTime.now(),
+        status: VisitStatus.queued,
+      ),
+    );
+
+    await reloadFromCache();
+    // Ask for a pass right away; WorkManager holds it until there is a network.
+    await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
+    _startWatching();
+
+    return _visits.firstWhere(
+      (v) => v.localId == localId,
+      orElse: () => _visits.first,
+    );
+  }
+
+  /// While anything is unsettled, re-read the database periodically so results
+  /// the background isolate writes appear without the user pulling to refresh.
+  ///
+  /// This is a *local* read, not a network poll — the get_job_status calls stay
+  /// in the worker where the assignment requires them.
+  void _startWatching() {
+    _watch?.cancel();
+    _watch = Timer.periodic(const Duration(seconds: 2), (t) async {
+      await reloadFromCache();
+      if (unsettledCount == 0) {
+        t.cancel();
+        _watch = null;
+        // Scores move once visits land, so pick up the server's new numbers.
+        await refresh();
+      }
+    });
+  }
+
+  /// Called when the app comes back to the foreground.
+  Future<void> onResumed() async {
+    _online = await _checkOnline();
+    await reloadFromCache();
+    if (unsettledCount > 0) {
+      _startWatching();
+      await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
+    }
+  }
+
+  // ------------------------------------------------------------- manage lists
+
+  /// Creates a landmark, then refreshes so the new row arrives with the
+  /// server-computed score rather than a guess.
+  Future<void> addLandmark({
+    required String title,
+    required double lat,
+    required double lon,
+    File? image,
+  }) async {
+    await _api.createLandmark(title: title, lat: lat, lon: lon, image: image);
+    await refresh();
+  }
+
+  /// Soft delete. Hidden locally straight away so the list reacts instantly,
+  /// then reconciled against the server (requirement 7).
+  Future<void> deleteLandmark(int id) async {
+    await _api.deleteLandmark(id);
+    await _db.markLandmarkInactive(id);
+    await reloadFromCache();
+    await refresh();
+  }
+
+  Future<void> restoreLandmark(int id) async {
+    await _api.restoreLandmark(id);
+    await refresh();
+  }
+
+  /// Current GPS position, for pre-filling the add form.
+  Future<({double lat, double lon})> currentPosition() async {
+    final p = await _location.current();
+    return (lat: p.latitude, lon: p.longitude);
+  }
+
+  // ------------------------------------------------------------- connectivity
+
+  Future<bool> _checkOnline() async {
+    final r = await Connectivity().checkConnectivity();
+    return !r.contains(ConnectivityResult.none);
+  }
+
+  void _onConnectivity(List<ConnectivityResult> results) async {
+    final nowOnline = !results.contains(ConnectivityResult.none);
+    final cameBack = nowOnline && !_online;
+    _online = nowOnline;
+    notifyListeners();
+
+    if (cameBack) {
+      // Connection returned: drain the queue and re-sync the cache.
+      await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
+      if (unsettledCount > 0) _startWatching();
+      await refresh();
+    }
+  }
+
+  /// Runs a sync pass on this isolate. Used by pull-to-refresh on the Activity
+  /// screen so the user has a manual escape hatch if WorkManager is being
+  /// throttled by the OS; normal operation still goes through the worker.
+  Future<void> syncNow() async {
+    await _engine.runOnce();
+    await reloadFromCache();
+  }
+
+  @override
+  void dispose() {
+    _watch?.cancel();
+    _connSub?.cancel();
+    _api.close();
+    super.dispose();
+  }
+}
