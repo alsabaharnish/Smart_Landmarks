@@ -104,9 +104,15 @@ All ten core functional requirements are implemented.
    made offline are queued and sync automatically when connectivity returns.
 
 9. Error handling
-   Successes are SnackBars, failures are dialogs the user must acknowledge. A
-   rejected key, a missing job, a dropped connection and a malformed response
-   each produce a distinct, actionable message.
+   Successes are SnackBars, failures the user triggered are dialogs they must
+   acknowledge. A rejected key, a missing job, a dropped connection and a
+   malformed response each produce a distinct, actionable message.
+   Background failures need a different channel, because there is no dialog to
+   attach them to: a failed refresh raises a dismissible banner across the top
+   of every tab, with a Retry action. Without it a 403 from a wrong or expired
+   key looks exactly like "there are simply no landmarks" — an empty screen and
+   no explanation. The banner is suppressed while offline, since the offline
+   banner already accounts for that case.
 
 10. Background job queue
     One WorkManager mechanism drains the offline visit queue and polls pending
@@ -331,6 +337,17 @@ Polling fast enough without cheating.
   self-re-arming one-off tasks with an increasing delay turned out to be the
   honest answer: still real WorkManager, still constrained, still surviving
   process death, but responsive on a seconds scale.
+
+The background isolate was quietly disabling its own safety net.
+  Dart statics are per-isolate, so the WorkManager worker starts with a fresh
+  copy of the scheduler's "already initialised" flag. Each time the worker
+  re-armed itself it therefore re-ran initialisation, which re-registered the
+  15-minute periodic task with ExistingPeriodicWorkPolicy.update and pushed its
+  next run another 15 minutes into the future. The chained one-off tasks hid
+  the damage in normal use; the periodic task only matters when that chain is
+  broken, which is exactly the case it was no longer covering. The worker now
+  marks itself as running in the background isolate and skips initialisation
+  there, since the plugin is already initialised natively on that side.
 
 Restore had nothing to act on.
   delete_landmark is a soft delete and restore_landmark takes an id — but a
