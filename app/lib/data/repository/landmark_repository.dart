@@ -23,7 +23,12 @@ class LandmarkRepository extends ChangeNotifier {
   final LandmarkApi _api;
   final AppDatabase _db;
   final LocationService _location;
-  final SyncEngine _engine;
+
+  /// Deliberately built from the resolved fields rather than the constructor
+  /// arguments. Passing the nullable arguments straight through would let
+  /// SyncEngine construct a *second* LandmarkApi — and its http client would
+  /// never be closed, because dispose() only knows about [_api].
+  late final SyncEngine _engine = SyncEngine(api: _api, db: _db);
 
   LandmarkRepository({
     LandmarkApi? api,
@@ -31,8 +36,7 @@ class LandmarkRepository extends ChangeNotifier {
     LocationService? location,
   }) : _api = api ?? LandmarkApi(),
        _db = db ?? AppDatabase.instance,
-       _location = location ?? LocationService(),
-       _engine = SyncEngine(api: api, db: db);
+       _location = location ?? LocationService();
 
   List<Landmark> _landmarks = const [];
   List<Visit> _visits = const [];
@@ -87,6 +91,10 @@ class LandmarkRepository extends ChangeNotifier {
   }
 
   /// Pulls a fresh landmark list from the API into the cache.
+  ///
+  /// Never throws. It is wired straight to RefreshIndicator callbacks and to
+  /// the connectivity listener, and an escaping exception in either place is an
+  /// unhandled async error that the user would only see as a frozen spinner.
   Future<void> refresh() async {
     if (_refreshing) return;
     _refreshing = true;
@@ -103,10 +111,21 @@ class LandmarkRepository extends ChangeNotifier {
       // Only a transport failure means we are offline; a 403 means the server
       // answered us perfectly well and did not like the key.
       if (e.statusCode == 0) _online = false;
+    } catch (e) {
+      // Storage failures land here. The cached rows already in memory stay on
+      // screen, so the app degrades to "stale but usable" rather than blank.
+      _lastError = 'Could not update local data: $e';
     } finally {
       _refreshing = false;
       notifyListeners();
     }
+  }
+
+  /// Clears the surfaced error after the user acknowledges the banner.
+  void dismissError() {
+    if (_lastError == null) return;
+    _lastError = null;
+    notifyListeners();
   }
 
   // -------------------------------------------------------------------- visit
@@ -137,10 +156,19 @@ class LandmarkRepository extends ChangeNotifier {
     await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
     _startWatching();
 
-    return _visits.firstWhere(
-      (v) => v.localId == localId,
-      orElse: () => _visits.first,
-    );
+    // The row was just inserted, so the lookup will normally hit. Falling back
+    // to a reconstructed Visit rather than `_visits.first` avoids a StateError
+    // on an empty list and never hands the caller somebody else's visit.
+    return _visits.where((v) => v.localId == localId).firstOrNull ??
+        Visit(
+          localId: localId,
+          landmarkId: landmark.id,
+          landmarkTitle: landmark.title,
+          userLat: pos.latitude,
+          userLon: pos.longitude,
+          createdAt: DateTime.now(),
+          status: VisitStatus.queued,
+        );
   }
 
   /// While anything is unsettled, re-read the database periodically so results
@@ -232,26 +260,37 @@ class LandmarkRepository extends ChangeNotifier {
     return !r.contains(ConnectivityResult.none);
   }
 
-  void _onConnectivity(List<ConnectivityResult> results) async {
+  /// Stream callbacks cannot be awaited by anyone, so nothing here may throw.
+  Future<void> _onConnectivity(List<ConnectivityResult> results) async {
     final nowOnline = !results.contains(ConnectivityResult.none);
     final cameBack = nowOnline && !_online;
     _online = nowOnline;
     notifyListeners();
 
-    if (cameBack) {
+    if (!cameBack) return;
+    try {
       // Connection returned: drain the queue and re-sync the cache.
       await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
       if (unsettledCount > 0) _startWatching();
       await refresh();
+    } catch (e) {
+      debugPrint('[repo] reconnect handling failed: $e');
     }
   }
 
   /// Runs a sync pass on this isolate. Used by pull-to-refresh on the Activity
   /// screen so the user has a manual escape hatch if WorkManager is being
   /// throttled by the OS; normal operation still goes through the worker.
+  ///
+  /// Also non-throwing: it backs a RefreshIndicator.
   Future<void> syncNow() async {
-    await _engine.runOnce();
-    await reloadFromCache();
+    try {
+      await _engine.runOnce();
+      await reloadFromCache();
+    } catch (e) {
+      _lastError = 'Sync failed: $e';
+      notifyListeners();
+    }
   }
 
   @override

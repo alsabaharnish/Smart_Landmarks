@@ -22,7 +22,10 @@ class SyncScheduler {
   SyncScheduler._();
 
   static const _oneOffTask = 'sl.sync.oneoff';
-  static const _periodicTask = 'sl.sync.periodic';
+
+  /// Public so [callbackDispatcher] can recognise the periodic run without
+  /// repeating the literal — a mismatch there fails silently.
+  static const periodicTask = 'sl.sync.periodic';
   static const _oneOffName = 'smart-landmarks-sync';
   static const _periodicName = 'smart-landmarks-sync-periodic';
 
@@ -36,6 +39,16 @@ class SyncScheduler {
   /// Memoised so registration happens exactly once, whoever gets there first.
   static Future<void>? _ready;
 
+  /// Set inside the WorkManager background isolate.
+  ///
+  /// Statics are per-isolate, so the worker starts with a fresh [_ready] and
+  /// would otherwise re-run [_initialize] every time it re-arms itself. That
+  /// re-registers the periodic task with ExistingPeriodicWorkPolicy.update on
+  /// every pass, which pushes its next run 15 minutes further out each time —
+  /// quietly disabling the very safety net it is supposed to be. The plugin is
+  /// already initialised natively over here, so initialisation is skipped.
+  static bool inBackgroundIsolate = false;
+
   /// Registers the callback entry point and the safety-net periodic task.
   ///
   /// Never throws and never blocks a caller indefinitely: if Play Services is
@@ -48,7 +61,7 @@ class SyncScheduler {
       await Workmanager().initialize(callbackDispatcher);
       await Workmanager().registerPeriodicTask(
         _periodicName,
-        _periodicTask,
+        periodicTask,
         frequency: const Duration(minutes: 15),
         constraints: _networkRequired,
         existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
@@ -75,7 +88,7 @@ class SyncScheduler {
     Duration delay = const Duration(seconds: 5),
   }) async {
     try {
-      await ensureInitialized();
+      if (!inBackgroundIsolate) await ensureInitialized();
       await Workmanager().registerOneOffTask(
         _oneOffName,
         _oneOffTask,
@@ -95,13 +108,15 @@ class SyncScheduler {
 /// through tree shaking in release builds.
 @pragma('vm:entry-point')
 void callbackDispatcher() {
+  SyncScheduler.inBackgroundIsolate = true;
+
   Workmanager().executeTask((taskName, inputData) async {
     final engine = SyncEngine();
     final outcome = await engine.runOnce();
 
     // Once something resolved, the server's scores and visit counts have moved,
     // so refresh the cache while we already have a network connection.
-    if (outcome.resolved > 0 || taskName == 'sl.sync.periodic') {
+    if (outcome.resolved > 0 || taskName == SyncScheduler.periodicTask) {
       await engine.refreshLandmarks();
     }
 

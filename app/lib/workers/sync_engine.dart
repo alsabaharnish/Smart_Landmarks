@@ -85,15 +85,24 @@ class SyncEngine {
       }
     }
 
-    final remaining = await db.getUnsettledVisits();
-    return SyncOutcome(
-      remaining: remaining.length,
-      minAttempts: remaining.isEmpty
-          ? 0
-          : remaining.map((v) => v.attempts).reduce((a, b) => a < b ? a : b),
-      resolved: resolved,
-      offline: offline,
-    );
+    // This read is inside the try as well: the method promises never to throw,
+    // and a failure here would escape into the WorkManager callback, where it
+    // surfaces only as an opaque failed task.
+    try {
+      final remaining = await db.getUnsettledVisits();
+      return SyncOutcome(
+        remaining: remaining.length,
+        minAttempts: remaining.isEmpty
+            ? 0
+            : remaining.map((v) => v.attempts).reduce((a, b) => a < b ? a : b),
+        resolved: resolved,
+        offline: offline,
+      );
+    } catch (_) {
+      // Report the work as still outstanding so the worker re-arms and tries
+      // again, rather than declaring an empty queue we could not actually read.
+      return SyncOutcome(remaining: 1, resolved: resolved, offline: offline);
+    }
   }
 
   /// Pushes a queued visit to the server and records the job id it hands back.

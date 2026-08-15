@@ -122,6 +122,63 @@ class OfflineBanner extends StatelessWidget {
   }
 }
 
+/// Shown when the server answered but rejected the request — most importantly a
+/// 403 from a wrong or expired key, which otherwise looks identical to "there
+/// are simply no landmarks". Distinct from [OfflineBanner]: that one means we
+/// never reached the server at all.
+class ApiErrorBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  final VoidCallback onDismiss;
+
+  const ApiErrorBanner({
+    super.key,
+    required this.message,
+    required this.onRetry,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFFB3261E),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 2),
+              child: Icon(Icons.warning_amber, size: 17, color: Colors.white),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Retry'),
+            ),
+            IconButton(
+              tooltip: 'Dismiss',
+              onPressed: onDismiss,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close, size: 17, color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Image that degrades gracefully: landmarks with `image: ""` are common in the
 /// live data, and a cached image must still render with no connection.
 class LandmarkThumb extends StatelessWidget {

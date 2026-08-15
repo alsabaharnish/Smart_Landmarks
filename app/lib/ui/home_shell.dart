@@ -52,7 +52,16 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     return Scaffold(
       body: Column(
         children: [
-          if (!repo.isOnline) OfflineBanner(queued: pending),
+          if (!repo.isOnline)
+            OfflineBanner(queued: pending)
+          // Only when we are online: offline already explains itself, and
+          // stacking both banners would just be noise.
+          else if (repo.lastError != null)
+            ApiErrorBanner(
+              message: repo.lastError!,
+              onRetry: repo.refresh,
+              onDismiss: repo.dismissError,
+            ),
           Expanded(
             child: IndexedStack(
               index: _index,

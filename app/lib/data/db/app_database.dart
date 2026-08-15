@@ -125,17 +125,6 @@ class AppDatabase {
     return rows.map(Landmark.fromDbMap).toList();
   }
 
-  Future<Landmark?> getLandmark(int id) async {
-    final db = await database;
-    final rows = await db.query(
-      'landmarks',
-      where: 'id = ?',
-      whereArgs: [id],
-      limit: 1,
-    );
-    return rows.isEmpty ? null : Landmark.fromDbMap(rows.first);
-  }
-
   /// Local-only hide, so a soft delete feels instant without waiting for a
   /// full refetch. The next successful refresh is authoritative either way.
   /// The title is kept in [deleted_landmarks] so Restore has something to name.
@@ -208,15 +197,6 @@ class AppDatabase {
       orderBy: 'created_at ASC',
     );
     return rows.map(Visit.fromDbMap).toList();
-  }
-
-  Future<int> countUnsettledVisits() async {
-    final db = await database;
-    final r = await db.rawQuery(
-      'SELECT COUNT(*) c FROM visits WHERE status IN (?, ?)',
-      [VisitStatus.queued.name, VisitStatus.pending.name],
-    );
-    return asInt(r.first['c']) ?? 0;
   }
 
   Future<void> updateVisit(

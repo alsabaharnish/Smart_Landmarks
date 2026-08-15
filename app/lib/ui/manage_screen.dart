@@ -103,11 +103,15 @@ class _AddLandmarkFormState extends State<_AddLandmarkForm>
       _lat.text = pos.lat.toStringAsFixed(6);
       _lon.text = pos.lon.toStringAsFixed(6);
       if (announce && mounted) showSuccess(context, 'Location updated.');
-    } on LocationException catch (e) {
+    } catch (e) {
       // Silent on the automatic first attempt — the fields are still editable
       // by hand, so an unprompted error dialog on tab open would just be noise.
+      // Catching everything, not just LocationException: this runs from a
+      // post-frame callback, where anything that escapes is an unhandled async
+      // error with no route back to the user.
+      final message = e is LocationException ? e.message : '$e';
       if (announce && mounted) {
-        await showError(context, e.message, title: 'Location unavailable');
+        await showError(context, message, title: 'Location unavailable');
       }
     } finally {
       if (mounted) setState(() => _locating = false);
@@ -127,13 +131,14 @@ class _AddLandmarkFormState extends State<_AddLandmarkForm>
       if (picked != null && mounted) {
         setState(() => _image = File(picked.path));
       }
-    } on PlatformException catch (e) {
+    } catch (e) {
+      // A denied photo/camera permission arrives as a PlatformException, but
+      // the picker can also fail on unreadable files and cancelled activities.
+      final message = e is PlatformException
+          ? (e.message ?? 'Could not open the picker.')
+          : 'Could not open the picker: $e';
       if (mounted) {
-        await showError(
-          context,
-          e.message ?? 'Could not open the picker.',
-          title: 'Image unavailable',
-        );
+        await showError(context, message, title: 'Image unavailable');
       }
     }
   }
@@ -426,8 +431,9 @@ class _ManageListState extends State<_ManageList> {
       if (!mounted) return;
       showSuccess(context, '"${landmark.title}" deleted.');
       await _loadDeleted();
-    } on ApiException catch (e) {
-      if (mounted) await showError(context, e.message, title: 'Delete failed');
+    } catch (e) {
+      final message = e is ApiException ? e.message : '$e';
+      if (mounted) await showError(context, message, title: 'Delete failed');
     }
   }
 
@@ -437,8 +443,9 @@ class _ManageListState extends State<_ManageList> {
       if (!mounted) return;
       showSuccess(context, '"$title" restored.');
       await _loadDeleted();
-    } on ApiException catch (e) {
-      if (mounted) await showError(context, e.message, title: 'Restore failed');
+    } catch (e) {
+      final message = e is ApiException ? e.message : '$e';
+      if (mounted) await showError(context, message, title: 'Restore failed');
     }
   }
 
