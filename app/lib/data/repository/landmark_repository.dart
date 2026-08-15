@@ -63,18 +63,36 @@ class LandmarkRepository extends ChangeNotifier {
   /// Reads the cache first so the UI has content on the very first frame, then
   /// goes to the network. On a cold start with no connection the user still
   /// sees data, which is the whole point of requirement 8.
+  /// Nothing here may throw. It is started with `..bootstrap()` and never
+  /// awaited, so an escaping exception would be an unhandled async error that
+  /// also leaves [_loading] true forever — an app stuck on a spinner with no
+  /// way out. Every stage is allowed to fail independently instead.
   Future<void> bootstrap() async {
-    await _loadFromCache();
-    _loading = false;
-    notifyListeners();
+    // `finally` rather than a trailing statement: the spinner has to come down
+    // even if the cache read is what failed.
+    try {
+      await _loadFromCache();
+    } catch (e) {
+      _lastError = 'Could not open local storage: $e';
+    } finally {
+      _loading = false;
+      notifyListeners();
+    }
 
-    _connSub = Connectivity().onConnectivityChanged.listen(_onConnectivity);
-    _online = await _checkOnline();
+    try {
+      _connSub = Connectivity().onConnectivityChanged.listen(_onConnectivity);
+      _online = await _checkOnline();
+    } catch (e) {
+      debugPrint('[repo] connectivity unavailable: $e');
+    }
 
     await refresh();
     // Anything left over from a previous run (queued visits, unresolved jobs)
     // gets picked back up immediately rather than waiting for the periodic task.
-    if (unsettledCount > 0) await SyncScheduler.requestSync();
+    if (unsettledCount > 0) {
+      await SyncScheduler.requestSync();
+      _startWatching();
+    }
   }
 
   Future<void> _loadFromCache() async {
@@ -85,8 +103,16 @@ class LandmarkRepository extends ChangeNotifier {
 
   /// Re-reads local state only. Cheap, no network — this is how the UI notices
   /// work the background isolate has committed.
+  ///
+  /// Non-throwing: this runs on a repeating timer, so one failure must not turn
+  /// into an unhandled error every two seconds for the rest of the session.
   Future<void> reloadFromCache() async {
-    await _loadFromCache();
+    try {
+      await _loadFromCache();
+    } catch (e) {
+      debugPrint('[repo] cache reload failed: $e');
+      return;
+    }
     notifyListeners();
   }
 
@@ -203,13 +229,18 @@ class LandmarkRepository extends ChangeNotifier {
     });
   }
 
-  /// Called when the app comes back to the foreground.
+  /// Called when the app comes back to the foreground. Driven by a lifecycle
+  /// callback that cannot await it, so it swallows its own failures.
   Future<void> onResumed() async {
-    _online = await _checkOnline();
-    await reloadFromCache();
-    if (unsettledCount > 0) {
-      _startWatching();
-      await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
+    try {
+      _online = await _checkOnline();
+      await reloadFromCache();
+      if (unsettledCount > 0) {
+        _startWatching();
+        await SyncScheduler.requestSync(delay: const Duration(seconds: 1));
+      }
+    } catch (e) {
+      debugPrint('[repo] resume handling failed: $e');
     }
   }
 

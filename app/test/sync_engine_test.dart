@@ -121,10 +121,23 @@ class FakeDb implements AppDatabase {
     return id;
   }
 
+  /// Reads are counted so a test can make a *specific* one fail. runOnce()
+  /// reads twice — once to pick up work, once to report what is left — and the
+  /// second read is the one that used to sit outside the try block.
+  int reads = 0;
+
+  /// When set, getUnsettledVisits throws from this read onwards (1-based).
+  int? failFromRead;
+
   @override
-  Future<List<Visit>> getUnsettledVisits() async =>
-      rows.values.where((v) => !v.isSettled).toList()
-        ..sort((a, b) => a.localId.compareTo(b.localId));
+  Future<List<Visit>> getUnsettledVisits() async {
+    reads++;
+    if (failFromRead != null && reads >= failFromRead!) {
+      throw StateError('database unavailable');
+    }
+    return rows.values.where((v) => !v.isSettled).toList()
+      ..sort((a, b) => a.localId.compareTo(b.localId));
+  }
 
   @override
   Future<void> updateVisit(
@@ -325,6 +338,37 @@ void main() {
       expect(api.visitCalls, 0);
       expect(api.pollCalls, 0);
       expect(outcome.hasWork, false);
+    });
+  });
+
+  // runOnce() documents itself as never throwing, and the WorkManager callback
+  // relies on that: an exception there becomes an opaque failed task with no
+  // diagnostics and no re-arm.
+  group('SyncEngine — never throws', () {
+    test('a database that fails on the first read yields an empty pass', () async {
+      final db = FakeDb()..failFromRead = 1;
+      final api = FakeApi();
+
+      final outcome = await SyncEngine(api: api, db: db).runOnce();
+
+      expect(outcome.hasWork, false);
+      expect(api.visitCalls, 0);
+    });
+
+    test('a database that fails on the final read still reports work', () async {
+      final db = FakeDb();
+      db.add();
+      // Let the work happen, then fail the closing "what is left?" read.
+      db.failFromRead = 2;
+      final api = FakeApi();
+
+      final outcome = await SyncEngine(api: api, db: db).runOnce();
+
+      // The visit was sent, so the pass was not wasted...
+      expect(api.visitCalls, 1);
+      // ...but with the tally unreadable it must claim outstanding work, so the
+      // worker re-arms rather than concluding the queue is empty.
+      expect(outcome.hasWork, true);
     });
   });
 
